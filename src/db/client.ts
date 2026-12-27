@@ -15,7 +15,8 @@ export interface Database {
 
 async function connectPostgres(url: string): Promise<Database> {
   const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString: url, max: 5, idleTimeoutMillis: 10_000 });
+  // Neon's URL says sslmode=require, which pg already treats as verify-full. Saying so avoids a warning on every cold start.
+  const pool = new Pool({ connectionString: url.replace("sslmode=require", "sslmode=verify-full"), max: 5, idleTimeoutMillis: 10_000 });
   pool.on("error", (e) => console.error("idle postgres client error", e.message));
   return {
     kind: "postgres",

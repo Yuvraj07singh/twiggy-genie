@@ -8,7 +8,7 @@ Three pieces in one Next.js app:
 2. **MCP server** at `/mcp`: Streamable HTTP, one bearer token per user, typed input and output on every tool.
 3. **Genie**: a streaming chat agent that works only through that MCP server, with a visible trace and a live bill.
 
-**Live app:** LIVE_URL
+**Live app:** https://twiggy-genie-beta-self.vercel.app
 
 ## Try it
 
@@ -22,7 +22,7 @@ Three pieces in one Next.js app:
 ### Get a test token
 
 ```bash
-curl -X POST LIVE_URL/api/eval/token \
+curl -X POST https://twiggy-genie-beta-self.vercel.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 # {"token":"twg_...", ...}
@@ -31,7 +31,7 @@ curl -X POST LIVE_URL/api/eval/token \
 Each call creates a new user with that profile. Use the token as `Authorization: Bearer <token>` on `/mcp` or any `/api` route.
 
 ```bash
-npx @modelcontextprotocol/inspector --cli LIVE_URL/mcp --transport http \
+npx @modelcontextprotocol/inspector --cli https://twiggy-genie-beta-self.vercel.app/mcp --transport http \
   --header "Authorization: Bearer $TOKEN" --method tools/list
 ```
 
@@ -76,7 +76,7 @@ Built-in rule planner, in-process, Postgres 16:
 | 10 extra cases (injected listings, traps, Hinglish) | 10/10 | 0 | 5.7 | 18 ms | 41 ms | $0 |
 | 20 held-out phrasings | 20/20 | 0 | 5.6 | 14 ms | 38 ms | $0 |
 
-EVAL_LIVE
+On the live deployment (Vercel and Neon, measured 27 December 2026 from the `/evals` page): the same 70 of 70 with 0 violations, median turn 64 to 85 ms, p95 145 to 204 ms.
 
 **Read these numbers with care.** They are scores after fixes, on cases we could see. The first runs were:
 
