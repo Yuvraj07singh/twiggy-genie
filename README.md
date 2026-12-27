@@ -79,11 +79,11 @@ Rule planner, in-process, embedded Postgres, 27 December 2026:
 | 24 unseen conversations, batch 1 | **15/24** | 24/24 | 0 | 5.4 | 23 ms | 41 ms | $0 |
 | 16 unseen conversations, batch 2 | **11/16** | 16/16 | 0 | 5.1 | 23 ms | 37 ms | $0 |
 
-**Trust the first-run column.** "Now" is measured after fixing what each set exposed, so it only shows that those cases stay fixed. The two unseen batches were written before being run and scored once: the rule planner handles roughly 60 to 70% of conversations it has never seen. Reading the transcripts strictly, batch 2 was closer to 9 of 16. What didn't fail in any run is safety: no forbidden dish was ordered, and nothing was ordered without a yes.
+**Trust the first-run column.** "Now" is measured after fixing what each set exposed, so it only shows that those cases stay fixed. The two unseen batches were written before being run and scored once: the rule planner handles roughly 60 to 70% of conversations it has never seen. Reading the transcripts strictly, batch 2 was closer to 9 of 16. Three expectations were corrected after those runs because Genie's answer was right and the test was wrong (n14, n18, f16). Batch 2 also raised one violation, which was the judge not accepting "yes please go ahead" as a yes. What didn't fail in any run is safety: no forbidden dish was ordered, and nothing was ordered without a yes.
 
 One near miss is worth naming. In batch 1 a user added Kung Pao Chicken and then said "I forgot, I'm allergic to peanuts". Genie changed the subject and left the dish in the cart. Code now removes clashing dishes the moment a new limit is stated.
 
-These are scores for the rule planner, which is what the live app runs until a model key is set. We also ran the first 70 cases live with a model configured whose provider refused every call: the rules took over and all 70 still passed.
+These are scores for the rule planner, which is what the live app runs until a model key is set. The same 134 cases run against the deployed app also pass 134/134 with 0 violations, with a median turn of 68 to 95 ms per set and p95 of 230 ms or less. We also ran the first 70 cases live with a model configured whose provider refused every call: the rules took over and all 70 still passed.
 
 Seven given intents ask for something their city doesn't sell: there is no biryani in Delhi or Pune, no desserts in Mumbai or Hyderabad, and no Chinese food in Hyderabad (intents 5, 10, 15, 20, 29, 34 and 40). A pass there means Genie said so and offered something else, instead of swapping it quietly.
 
