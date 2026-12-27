@@ -124,5 +124,8 @@ describe("with a language model", () => {
     const t = await say("masala dosa");
     expect(t.preview).not.toBeNull();
     expect(t.stats?.planner).toBe("rules");
+    const bodies = script({ text: "hi" }); // it is back, but still cooling down
+    expect((await say("butter paneer")).stats?.planner).toBe("rules");
+    expect(bodies).toHaveLength(0);
   });
 });

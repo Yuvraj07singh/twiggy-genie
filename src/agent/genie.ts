@@ -4,7 +4,7 @@ import { tighten } from "@/commerce/guardrails";
 import { database } from "@/db/client";
 import { AppError } from "@/http/errors";
 import { Channel } from "./channel";
-import { costUsd, modelTurn, type Model, type Usage } from "./llm";
+import { costUsd, modelIsResting, modelTurn, restModel, type Model, type Usage } from "./llm";
 import { planTurn, preview, rememberPreview } from "./planner";
 import { shouldAsk } from "./policy";
 import { Toolbox } from "./toolbox";
@@ -50,7 +50,7 @@ async function runTurn({ user, token, conversationId, message, model }: TurnInpu
 
   let usedModel = false;
   try {
-    if (model && needsModel(said, state)) {
+    if (model && !modelIsResting() && needsModel(said, state)) {
       usedModel = await tryModel();
     }
     if (!usedModel) say(await planTurn({ user, state, tools, said }));
@@ -64,6 +64,7 @@ async function runTurn({ user, token, conversationId, message, model }: TurnInpu
       for await (const delta of modelTurn(model!, user, state, tools, [...history, { role: "user", content: message }], usage)) say(delta);
     } catch (e) {
       console.error("model failed", e);
+      restModel();
       if (!text && !tools.cartTouched) return false; // nothing happened yet: the rule planner takes this turn
       say(" I lost my train of thought there. Here's where we are.");
     }

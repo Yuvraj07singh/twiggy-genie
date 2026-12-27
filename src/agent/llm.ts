@@ -13,6 +13,12 @@ export interface Model {
   price: { input: number; output: number };
 }
 
+/** After a failure the model is skipped for a while, so an outage or a used-up quota costs one slow turn, not all of them. */
+const COOL_DOWN_MS = 60_000;
+let restingUntil = 0;
+export const restModel = () => void (restingUntil = Date.now() + COOL_DOWN_MS);
+export const modelIsResting = () => Date.now() < restingUntil;
+
 export function activeModel(req?: Request): Model | null {
   const env = process.env;
   const pick = (provider: string, url: string, key: string, id: string, input: number, output: number): Model => {
@@ -22,7 +28,7 @@ export function activeModel(req?: Request): Model | null {
   if (env.GEMINI_API_KEY) return pick("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", env.GEMINI_API_KEY, "gemini-3.5-flash-lite", 0.3, 2.5);
   if (env.GROQ_API_KEY) return pick("Groq", "https://api.groq.com/openai/v1", env.GROQ_API_KEY, "openai/gpt-oss-120b", 0.15, 0.6);
   if (env.OPENROUTER_API_KEY) return pick("OpenRouter", "https://openrouter.ai/api/v1", env.OPENROUTER_API_KEY, "google/gemini-3.5-flash-lite", 0.3, 2.5);
-  if (env.USE_VERCEL_AI_GATEWAY) {
+  if (env.USE_VERCEL_AI_GATEWAY === "1") {
     // Vercel signs a short-lived identity token for each request, so there is no key to store or leak.
     const oidc = req?.headers.get("x-vercel-oidc-token") ?? env.VERCEL_OIDC_TOKEN;
     if (oidc) return pick("AI Gateway", "https://ai-gateway.vercel.sh/v1", oidc, "google/gemini-3.5-flash-lite", 0.3, 2.5);
