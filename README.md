@@ -78,6 +78,8 @@ Built-in rule planner, in-process, Postgres 16:
 
 On the live deployment (Vercel and Neon, measured 27 December 2026 from the `/evals` page): the same 70 of 70 with 0 violations, median turn 64 to 85 ms, p95 145 to 204 ms.
 
+These are scores for the rule planner, which is what the live app runs until a model key is set. We also ran all 70 live with a model configured whose provider refused every call: the rules took over and all 70 still passed, with a p95 turn under 0.5 s.
+
 **Read these numbers with care.** They are scores after fixes, on cases we could see. The first runs were:
 
 - **40 given intents: 36/40.** The rules were then tuned on these, so 40/40 says little about new wording.
@@ -113,7 +115,9 @@ Intent 15, "chicken biryani for two" in Delhi, **passed** on the first run. The 
 
 ### Known limits
 
-- The rule planner understands ordering, not open conversation. A language model covers more, and the rules take over if it fails.
+- **No language model is active on the live app unless `/api/health` names one.** The model path (`src/agent/llm.ts`) is covered by tests with a scripted provider, and has not been scored with a real model yet.
+- The rule planner understands ordering, not open conversation. A language model would cover more, and the rules take over if it fails.
+- Voice was built against the browser's speech API but not tested with a live microphone.
 - `open_hours` is shown but not enforced. The dataset's `is_open` flag decides, as its README says.
 - Addresses map to one of five areas per city, not to an exact location, so ETAs are approximate.
 - Payment is not modelled. Delivery is free, so the total is the sum of the dishes.
