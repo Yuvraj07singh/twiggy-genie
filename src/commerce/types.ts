@@ -63,6 +63,7 @@ export const CartLine = z.object({
   dish_id: z.string(),
   name: z.string(),
   veg_type: z.enum(["veg", "egg", "nonveg"]),
+  jain_friendly: z.boolean(),
   spice_level: z.number().int(),
   allergens: z.array(z.string()),
   unit_price: z.number().int(),

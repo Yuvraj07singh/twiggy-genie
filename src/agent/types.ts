@@ -1,3 +1,4 @@
+import type { User } from "@/auth/users";
 import type { Cart, Order, Preview } from "@/commerce/types";
 import type { Diet } from "@/commerce/guardrails";
 import type { Wish } from "./understand";
@@ -13,6 +14,10 @@ export interface GenieState {
   /** Limits the user stated in this chat, on top of the profile. */
   diet?: Diet;
   avoid?: string[];
+  /** Why the current dish was picked, for "why that one?". */
+  why?: string;
+  /** What the last swap took out, for "go back to the paneer". */
+  swappedOut?: { dishId: string; quantity: number; putInId: string; otherRestaurant: boolean };
   /** Reply in Hinglish until the user switches back. */
   hinglish?: boolean;
 }
@@ -24,6 +29,7 @@ export type GenieEvent =
   | { type: "cart"; cart: Cart }
   | { type: "preview"; preview: Preview }
   | { type: "order"; order: Order }
+  | { type: "profile"; user: User }
   | { type: "done"; stats: TurnStats }
   | { type: "error"; message: string };
 

@@ -23,13 +23,19 @@ describe("requests", () => {
   it("reads Hinglish", () => {
     expect(wish("300 ke andar kuch teekha mangwa do")).toMatchObject({ maxTotal: 300, minSpice: 3 });
     expect(wish("do masala dosa chahiye")).toMatchObject({ quantity: 2, dish: "masala dosa" });
-    expect(understand("bina pyaaz lehsun ka khana").diet).toBe("jain");
+    expect(wish("bina pyaaz lehsun ka khana").statedDiet).toBe("jain");
+    expect(wish("मसाला डोसा चाहिए").dish).toBe("masala dosa");
   });
   it("collects allergens without treating them as dishes", () => {
     const u = understand("fried rice, no eggs or soy, and I'm allergic to peanuts");
     expect(u.allergens.sort()).toEqual(["egg", "peanut", "soy"]);
     expect(u.intent).toMatchObject({ kind: "order", wish: { dish: "fried rice" } });
   });
+  it("tells a dish from a person", () => {
+    expect(understand("3 veg biryani").diet).toBeUndefined();
+    expect(understand("I'm vegetarian, get me biryani").diet).toBe("veg");
+  });
+  it("asking about an allergen doesn't claim an allergy", () => expect(understand("is the dosa gluten free?").allergens).toEqual([]));
   it("non veg is never read as veg", () => expect(understand("something non veg").diet).toBeUndefined());
 });
 

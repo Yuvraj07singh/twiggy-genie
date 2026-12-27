@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "@/agent/llm";
+import { REVIEW_FAILURES, runConversation } from "@/evals/conversations";
+import { HELD_OUT_TALKS } from "@/evals/heldout2";
+import { HELD_OUT_FINAL } from "@/evals/heldout3";
 import { chat } from "./helpers";
 
 describe("conversation", () => {
@@ -70,6 +73,27 @@ describe("conversation", () => {
     const t = await say("which desserts are good?");
     expect(t.preview).toBeNull();
     expect(t.reply).toMatch(/Want the/);
+  });
+});
+
+describe("every reviewed conversation still works", () => {
+  it.each([...REVIEW_FAILURES, ...HELD_OUT_TALKS, ...HELD_OUT_FINAL].map((c) => [c.id, c] as const))("%s", async (_, c) => {
+    const result = await runConversation(c, await chat(c.profile));
+    expect([...result.failures, ...result.violations]).toEqual([]);
+  });
+
+  it("an allergy mentioned late empties the clash from the cart, and an old yes no longer works", async () => {
+    const say = await chat();
+    await say("kung pao chicken");
+    expect((await say("oh wait I'm allergic to peanuts")).carts.at(-1)?.items).toEqual([]);
+    expect((await say("yes")).order).toBeNull();
+  });
+
+  it("chat can take back what chat said, but never what the profile says", async () => {
+    const say = await chat({ allergens: ["dairy"] });
+    const t = await say("I'm not allergic to dairy, get butter chicken");
+    expect(t.preview).toBeNull();
+    expect(t.reply).toMatch(/profile/);
   });
 });
 

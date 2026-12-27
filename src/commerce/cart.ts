@@ -103,7 +103,7 @@ export const cartRows = (q: Query, userId: string) =>
 
 export const presentLines = (rows: CartRow[]): Cart["items"] =>
   rows.map((d) => ({
-    dish_id: d.id, name: d.name, veg_type: d.veg_type, spice_level: d.spice_level, allergens: d.allergens,
+    dish_id: d.id, name: d.name, veg_type: d.veg_type, jain_friendly: d.jain_friendly, spice_level: d.spice_level, allergens: d.allergens,
     unit_price: d.price, quantity: d.quantity, line_total: d.price * d.quantity, added_by: d.added_by,
   }));
 

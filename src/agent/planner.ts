@@ -1,12 +1,15 @@
 import type { Cart, Dish, Preview, SearchResult } from "@/commerce/types";
 import { restaurantNames, type SearchInput } from "@/commerce/catalogue";
-import type { User } from "@/auth/users";
+import { moveTo, type User } from "@/auth/users";
+import { blockReason, type Limits } from "@/commerce/guardrails";
+import { AREAS, type City } from "@/commerce/places";
 import dishes from "@data/dishes.json";
 import restaurants from "@data/restaurants.json";
 import { clarity, ENOUGH, mergeWish, shouldAsk } from "./policy";
 import type { Toolbox } from "./toolbox";
-import type { GenieState } from "./types";
-import { baseName, type Intent, type Relative, type Understanding, type Wish } from "./understand";
+import type { GenieEvent, GenieState } from "./types";
+import { baseName } from "./lexicon";
+import { understand, type Intent, type Relative, type Understanding, type Wish } from "./understand";
 
 /**
  * The rule planner. It handles yes/no, tracking and simple edits in every mode,
@@ -18,6 +21,7 @@ export interface Turn {
   state: GenieState;
   tools: Toolbox;
   said: Understanding;
+  emit: (e: GenieEvent) => void;
 }
 
 type Pick = Dish & { restaurant: string; restaurantId: string; cuisine: string };
@@ -26,6 +30,18 @@ const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 const list = (xs: string[]) => (xs.length < 2 ? (xs[0] ?? "") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 const pretty = (s: string) => s.replace(/_/g, " ");
 const describe = (p: Pick) => `${p.name} from ${p.restaurant} (${rupees(p.price)}, ${p.eta_minutes} min)`;
+
+/**
+ * An allergy or diet mentioned after dishes were added. Whatever breaks it leaves the cart now, before anything else is
+ * read, and the earlier yes-or-no question is void. Runs in code for both planners.
+ */
+export async function applyNewLimits(turn: Turn, limits: Limits): Promise<string> {
+  const cart = await currentCart(turn);
+  const clashes = (cart?.items ?? []).filter((i) => blockReason(i, limits));
+  for (const line of clashes) await turn.tools.call("update_cart_item", { dish_id: line.dish_id, quantity: 0 });
+  if (clashes.length) delete turn.state.pending;
+  return clashes.length ? `I took the ${list(clashes.map((c) => c.name))} out of your cart, because it doesn't fit what you just told me. ` : "";
+}
 
 export async function planTurn(turn: Turn): Promise<string> {
   const { state, tools, said } = turn;
@@ -47,6 +63,12 @@ export async function planTurn(turn: Turn): Promise<string> {
     case "set_quantity": return changeQuantity(turn, intent);
     case "remove": return removeItem(turn, intent.target);
     case "swap": return swapItem(turn, intent);
+    case "undo": return undoSwap(turn);
+    case "chat": return smallTalk(turn, intent.topic);
+    case "ask": return answerQuestion(turn, intent);
+    case "places": return listPlaces(turn, intent);
+    case "menu": return readMenu(turn, intent.restaurant);
+    case "move": return move(turn, intent);
     case "order": return said.question ? suggest(turn, intent.wish) : orderFood(turn, intent.wish, intent.addition);
   }
 }
@@ -124,6 +146,8 @@ async function addAndPreview(turn: Turn, dishId: string, quantity: number, repla
 // ---------- finding a dish ----------
 
 const SIDES = new Set(["jeera rice"]);
+/** Overrides the profile budget, which search applies when no price is given. */
+const ANY_PRICE = 100_000;
 
 function flatten(result: SearchResult): Pick[] {
   return result.restaurants.flatMap((r) =>
@@ -138,17 +162,19 @@ function rank(picks: Pick[], wish: Wish): Pick[] {
     p.rating + (baseName(p.name) === wish.dish ? 1 : 0) - p.eta_minutes / (wish.quick ? 7 : 20) - p.price / (wish.cheap ? 60 : 250) + (wish.minSpice ? p.spice_level * 0.3 : 0) -
     (open && SIDES.has(baseName(p.name)) ? 5 : 0) - (mainMeal && p.cuisine === "Street Food" ? 1.5 : 0);
   return picks
+    .filter((p) => !(wish.exclude ?? []).some((x) => x.split(" ").every((w) => baseName(p.name).includes(w))))
     .filter((p) => !(open && wish.meal !== "dessert" && p.cuisine === "Desserts")) // "dinner" is not a brownie
     .sort((a, b) => score(b) - score(a));
 }
 
+/** What "light", "breakfast" or "snack" suggest when no dish or cuisine was named. A hint, dropped if it finds nothing. */
 const cuisineFor = (wish: Wish) =>
   wish.cuisine ?? (wish.dish || wish.restaurant ? undefined
     : wish.light ? "Healthy" : wish.meal === "breakfast" ? "South Indian" : wish.meal === "snack" ? "Street Food" : undefined);
 
 function toSearch(wish: Wish, restaurantId?: string): SearchInput {
   return {
-    query: wish.dish, cuisine: cuisineFor(wish), restaurant_id: restaurantId,
+    query: wish.dish, cuisine: cuisineFor(wish), restaurant_id: restaurantId, diet: wish.statedDiet,
     max_price: wish.maxTotal ? Math.floor(wish.maxTotal / (wish.quantity ?? 1)) : undefined,
     max_eta_minutes: wish.maxEta, min_spice: wish.minSpice, max_spice: wish.maxSpice,
     sort_by: wish.cheap ? "price" : wish.quick ? "eta" : undefined, limit: 20,
@@ -165,6 +191,14 @@ async function orderFood(turn: Turn, said: Wish, addition: boolean): Promise<str
   const { state, tools, user } = turn;
   const alreadyAsked = state.asked !== undefined;
   const wish = mergeWish(state.asked, said);
+
+  const saved = turn.said.retracted.filter((a) => user.allergens.includes(a)).map(pretty);
+  if (saved.length) return `Your profile says you're allergic to ${list(saved)}, so I'll keep avoiding it. If that's out of date, change it in your profile at the top.`;
+
+  // Nothing usable, and words we didn't recognise: admit it instead of guessing.
+  if (clarity(wish) === 0 && turn.said.unknown.length) {
+    return `Sorry, I didn't follow that. Tell me a dish, a cuisine or a budget, like "paneer biryani" or "something spicy under ₹300".`;
+  }
   delete state.asked;
 
   const cart = await tools.call("view_cart");
@@ -179,11 +213,23 @@ async function orderFood(turn: Turn, said: Wish, addition: boolean): Promise<str
     restaurantId = current.restaurant!.id;
   }
 
+  // "I'm allergic to peanuts" on its own is information, not an order.
+  if (said.statedAllergens && clarity({ ...wish, statedAllergens: undefined, statedDiet: undefined }) === 0 && turn.said.personal) {
+    const noted = `Noted: no ${list(said.statedAllergens.map(pretty))} for the rest of this chat. Add it to your profile to make it permanent.`;
+    return current ? `${noted} ${await preview(turn)}` : `${noted} What would you like to eat?`;
+  }
   if (shouldAsk(wish, alreadyAsked)) {
     state.asked = wish;
     delete state.pending;
     return clarifyingQuestion(turn, wish);
   }
+  if (wish.mixed && !wish.group) {
+    state.asked = { ...wish, mixed: undefined, quantity: undefined };
+    return `Sure${wish.quantity ? `, for ${wish.quantity}` : ""}. How many vegetarian and how many non-vegetarian? For example: "4 veg 2 non-veg".`;
+  }
+  if (wish.group) return orderForGroup(turn, wish, restaurantId);
+  if (wish.items) return orderSeveral(turn, wish.items.map((i) => ({ label: `${i.veg ? "veg " : ""}${i.dish}`, query: i.dish, quantity: i.quantity, diet: i.veg ? ("veg" as const) : undefined })), wish, addition ? current : null, restaurantId);
+  if (wish.unsold && !wish.dish) return notOnTwiggy(turn, wish);
 
   const result = await search(turn, toSearch(wish, restaurantId));
   if (!result) return "I couldn't reach the menus just now. Try again in a moment.";
@@ -191,9 +237,10 @@ async function orderFood(turn: Turn, said: Wish, addition: boolean): Promise<str
   // "healthy bowl with chicken": the named food decides what is possible, "healthy" decides between them.
   if (wish.light && wish.dish) picks.sort((a, b) => Number(b.cuisine === "Healthy") - Number(a.cuisine === "Healthy"));
 
+  if (!picks.length) picks = await withoutHint(turn, wish, restaurantId);
   // The user's default budget applied. For several plates of a named dish, show the real price and let them decide.
   if (!picks.length && !wish.maxTotal && user.budget !== null) {
-    const any = await search(turn, { ...toSearch(wish, restaurantId), max_price: 100_000 });
+    const any = await search(turn, { ...toSearch(wish, restaurantId), max_price: ANY_PRICE });
     if (any) picks = rank(flatten(any), wish).sort((a, b) => a.price - b.price);
   }
   if (!picks.length) return nothingFits(turn, wish, result, restaurantId);
@@ -202,17 +249,96 @@ async function orderFood(turn: Turn, said: Wish, addition: boolean): Promise<str
   const keep = addition && current !== null && current.restaurant!.id === best.restaurantId;
   const text = await addAndPreview(turn, best.id, wish.quantity ?? 1, !keep);
   if (!state.pending) return text;
+  state.why = explain(best, wish, picks.length);
+  const missing = wish.unsold ? `Nobody on Twiggy sells ${wish.unsold} in ${user.city}. ` : "";
   const replaced = current && !keep ? `I replaced your ${list(current.items.map((i) => i.name))}. ` : "";
   const others = distinct(picks.slice(1), best).slice(0, 2);
-  return replaced + text + (others.length ? ` Other good options: ${list(others.map((p) => `${p.name} at ${p.restaurant} (${rupees(p.price)})`))}.` : "");
+  return missing + replaced + text + (others.length ? ` Other good options: ${list(others.map((p) => `${p.name} at ${p.restaurant} (${rupees(p.price)})`))}.` : "");
+}
+
+/** Not every city has a healthy kitchen or street food. Look again without the hint; for "light", a mild dish is the next best thing. */
+async function withoutHint(turn: Turn, wish: Wish, restaurantId?: string): Promise<Pick[]> {
+  const cuisine = cuisineFor(wish);
+  if (!cuisine || (wish.cuisine === cuisine && cuisine !== "Healthy")) return [];
+  const plain: Wish = { ...wish, light: undefined, cuisine: undefined, meal: "lunch" };
+  const found = await search(turn, { ...toSearch(plain, restaurantId), max_spice: wish.light ? 1 : wish.maxSpice });
+  return found ? rank(flatten(found), plain) : [];
+}
+
+const explain = (p: Pick, wish: Wish, choices: number) =>
+  `I compared ${choices} dishes that fit what you asked and your diet. ${p.name} came out on top because it's rated ${p.rating}, costs ${rupees(p.price)} and arrives in ${p.eta_minutes} minutes` +
+  `${wish.minSpice ? `, and its spice level is ${p.spice_level} out of 5` : ""}.`;
+
+// ---------- several dishes in one message ----------
+
+interface Want { label: string; query: string; quantity: number; diet?: "veg" }
+
+/** One order comes from one restaurant, so this finds the best place that has everything. */
+async function orderSeveral(turn: Turn, wants: Want[], wish: Wish, cart: Cart | null, restaurantId?: string): Promise<string> {
+  const { state, tools } = turn;
+  const notes: string[] = [];
+  const options: { want: Want; at: Map<string, Pick> }[] = [];
+  // "5 chicken and 3 veg biryani": "veg" describes one dish there, not the whole order.
+  const everyone = wants.some((w) => w.diet) ? undefined : wish.statedDiet;
+  for (const want of wants) {
+    const found = await search(turn, {
+      query: want.query || undefined, diet: want.diet ?? everyone, restaurant_id: restaurantId, max_price: ANY_PRICE,
+      min_spice: wish.minSpice, max_spice: wish.maxSpice, max_eta_minutes: wish.maxEta, limit: 20,
+    });
+    const at = new Map<string, Pick>();
+    for (const p of found ? rank(flatten(found), { ...wish, dish: want.query || undefined }) : []) if (!at.has(p.restaurantId)) at.set(p.restaurantId, p);
+    if (at.size) options.push({ want, at });
+    else notes.push(found?.hidden.length ? `I left out the ${want.label}: every option ${list(found.hidden.map((h) => h.reason))}.` : `I couldn't find ${want.label}${restaurantId ? " there" : ` in ${turn.user.city}`}.`);
+  }
+  if (!options.length) return `${notes.join(" ")} What else would you like?`;
+
+  const combos = [...options[0]!.at.keys()].filter((id) => options.every((o) => o.at.has(id))).map((id) => {
+    const lines = options.map((o) => ({ pick: o.at.get(id)!, quantity: o.want.quantity }));
+    const total = lines.reduce((n, l) => n + l.pick.price * l.quantity, 0);
+    const quality = lines.reduce((n, l) => n + l.pick.rating, 0) / lines.length;
+    return { lines, total, score: quality - Math.max(...lines.map((l) => l.pick.eta_minutes)) / 20 - total / 1000 };
+  });
+  if (!combos.length) {
+    const firsts = options.map((o) => [...o.at.values()][0]!);
+    offer(turn, firsts[0]!, options[0]!.want.quantity);
+    return `No single place near you has ${list(options.map((o) => o.want.label))}, and one order comes from one restaurant. I can get ${list(firsts.map(describe))} as separate orders. Want to start with the ${firsts[0]!.name}?`;
+  }
+  const affordable = wish.maxTotal ? combos.filter((c) => c.total <= wish.maxTotal!) : combos;
+  if (!affordable.length) notes.push(`Nothing with all of that comes in under ${rupees(wish.maxTotal!)}. This is the cheapest.`);
+  const best = affordable.length ? affordable.sort((a, b) => b.score - a.score)[0]! : combos.sort((a, b) => a.total - b.total)[0]!;
+
+  const keep = cart?.restaurant?.id === best.lines[0]!.pick.restaurantId;
+  for (const [i, line] of best.lines.entries()) {
+    const added = await tools.call("add_to_cart", { dish_id: line.pick.id, quantity: line.quantity, replace_cart: i === 0 && !keep });
+    if (!added.ok) return added.message;
+  }
+  state.why = `${best.lines[0]!.pick.restaurant} is the best-rated quick option that has ${list(options.map((o) => o.want.label))} together.`;
+  return [...notes, await preview(turn)].join(" ");
+}
+
+async function orderForGroup(turn: Turn, wish: Wish, restaurantId?: string): Promise<string> {
+  const { veg, nonveg } = wish.group!;
+  const dish = wish.dish ?? "";
+  if ((turn.state.diet ?? turn.user.diet) !== "nonveg") return `Your profile is ${turn.user.diet}, so I can only order food that fits it. I can get ${veg + nonveg} vegetarian plates. What would you all like?`;
+  return orderSeveral(turn, [{ label: "a vegetarian dish", query: dish || (wish.cuisine ?? ""), diet: "veg", quantity: veg }, { label: "a chicken dish", query: `chicken ${dish}`.trim(), quantity: nonveg }], wish, null, restaurantId);
+}
+
+/** Pizza, momos, coffee: say it isn't sold, and offer something without putting it in the cart. */
+async function notOnTwiggy(turn: Turn, wish: Wish): Promise<string> {
+  const found = await search(turn, toSearch({ ...wish, unsold: undefined }));
+  const picks = found ? distinct(rank(flatten(found), {})).slice(0, 2) : [];
+  if (picks[0]) offer(turn, picks[0], wish.quantity);
+  return `Nobody on Twiggy sells ${wish.unsold} in ${turn.user.city}, so I haven't added anything.${picks[0] ? ` Popular near you: ${list(picks.map(describe))}. Want the ${picks[0].name}?` : ""}`;
 }
 
 /** A question gets options in words. Nothing goes in the cart until the user picks one. */
 async function suggest(turn: Turn, wish: Wish): Promise<string> {
   // "what's in it?" with a bill on screen is about that bill, not a request for something new.
   if (clarity(wish) < ENOUGH && turn.state.pending?.kind === "place") return showCart(turn);
+  if (wish.unsold && !wish.dish) return notOnTwiggy(turn, wish);
   const found = await search(turn, toSearch(wish));
-  const picks = found ? distinct(rank(flatten(found), wish)).slice(0, 3) : [];
+  let picks = found ? distinct(rank(flatten(found), wish)).slice(0, 3) : [];
+  if (!picks.length) picks = distinct(await withoutHint(turn, wish)).slice(0, 3);
   if (!picks[0]) return found ? nothingFits(turn, wish, found) : "I couldn't reach the menus just now. Try again in a moment.";
   offer(turn, picks[0], wish.quantity);
   return `These fit your diet and allergies: ${list(picks.map(describe))}. Want the ${picks[0].name}?`;
@@ -256,7 +382,7 @@ async function nothingFits(turn: Turn, wish: Wish, result: SearchResult, restaur
   const what = wish.dish ?? (wish.cuisine === "Desserts" ? "dessert" : wish.cuisine ? `${wish.cuisine} food` : "that");
 
   // 1. It exists, but misses the price, time or heat asked for. Say which, and offer the closest.
-  const relaxed = await search(turn, { ...toSearch(wish, restaurantId), max_price: 100_000, max_eta_minutes: undefined, min_spice: undefined, max_spice: undefined });
+  const relaxed = await search(turn, { ...toSearch(wish, restaurantId), max_price: ANY_PRICE, max_eta_minutes: undefined, min_spice: undefined, max_spice: undefined });
   const near = relaxed ? rank(flatten(relaxed), wish) : [];
   if (near.length) {
     const misses = (p: Pick) => [
@@ -304,7 +430,7 @@ async function findAlternatives(turn: Turn, wish: Wish): Promise<Pick[]> {
   ];
   const type = wish.dish && knownDish(wish.dish)?.veg_type;
   for (const attempt of attempts) {
-    const found = await search(turn, { ...attempt, max_price: price, limit: 20 });
+    const found = await search(turn, { ...attempt, diet: wish.statedDiet, max_price: price, limit: 20 });
     const picks = found ? distinct(rank(flatten(found), { minSpice: attempt.min_spice, cuisine: attempt.cuisine, dish: attempt.query })) : [];
     // Someone who wanted prawns would sooner have fish than a vegetable thali.
     if (picks.length) return picks.sort((a, b) => Number(b.veg_type === type) - Number(a.veg_type === type)).slice(0, 2);
@@ -360,6 +486,8 @@ async function removeItem(turn: Turn, target?: string): Promise<string> {
 
 async function swapItem(turn: Turn, intent: Extract<Intent, { kind: "swap" }>): Promise<string> {
   const cart = await currentCart(turn);
+  // "something cheaper" with nothing in the cart is simply a request
+  if (!cart?.items.length) return orderFood(turn, { ...intent.wish, cheap: intent.relative === "cheaper" || undefined }, false);
   const found = pickLine(cart, intent.target);
   if (!found.line) return found.message;
   const old = found.line;
@@ -381,8 +509,21 @@ async function swapItem(turn: Turn, intent: Extract<Intent, { kind: "swap" }>): 
   const added = await turn.tools.call("add_to_cart", { dish_id: best.id, quantity: wish.quantity ?? old.quantity, replace_cart: moving });
   if (!added.ok) return added.message;
   if (!moving) await turn.tools.call("update_cart_item", { dish_id: old.dish_id, quantity: 0 });
+  turn.state.swappedOut = { dishId: old.dish_id, quantity: old.quantity, putInId: best.id, otherRestaurant: moving };
+  turn.state.why = explain(best, wish, picks.length);
   const why = intent.relative === "less_spicy" ? ` (spice ${best.spice_level} instead of ${old.spice_level})` : intent.relative === "cheaper" ? ` (${rupees(best.price)} instead of ${rupees(old.unit_price)})` : "";
   return `Swapped the ${old.name} for ${best.name}${why}. ${await preview(turn)}`;
+}
+
+/** "go back to the paneer": puts the swapped-out dish back exactly as it was. */
+async function undoSwap(turn: Turn): Promise<string> {
+  const last = turn.state.swappedOut;
+  if (!last) return "There's no swap to undo. Tell me which dish you'd like.";
+  const added = await turn.tools.call("add_to_cart", { dish_id: last.dishId, quantity: last.quantity, replace_cart: last.otherRestaurant });
+  if (!added.ok) return added.message;
+  if (!last.otherRestaurant) await turn.tools.call("update_cart_item", { dish_id: last.putInId, quantity: 0 });
+  delete turn.state.swappedOut;
+  return `Done, it's back. ${await preview(turn)}`;
 }
 
 function relativeWish(wish: Wish, relative: Relative | undefined, old: Line): Wish {
@@ -429,4 +570,117 @@ async function orderUsual(turn: Turn): Promise<string> {
   const dish = reply.data.usual?.dish_id ?? last?.items[0]?.dish_id;
   if (!dish) return "You haven't ordered with me yet, so I don't know your usual. What do you feel like today?";
   return addAndPreview(turn, dish, 1, true);
+}
+
+// ---------- questions, places and talk ----------
+
+async function answerQuestion(turn: Turn, q: Extract<Intent, { kind: "ask" }>): Promise<string> {
+  const cart = await currentCart(turn);
+  if (q.topic === "why") return turn.state.why && cart?.items.length ? `${turn.state.why} Want me to change anything?` : "I haven't picked anything yet. Tell me what you feel like and I'll explain my choice.";
+  if (q.topic === "time" && !cart?.items.length) return track(turn);
+  if ((q.topic === "price" || q.topic === "time") && !q.dish) return showCart(turn);
+
+  if (q.topic === "rating") {
+    if (!cart?.restaurant) return "Which restaurant do you mean? Ask for the highest rated and I'll list them.";
+    const menu = await turn.tools.call("get_menu", { restaurant_id: cart.restaurant.id });
+    if (!menu.ok) return menu.message;
+    const dishes = cart.items.map((i) => `${i.name} ${menu.data.dishes.find((d) => d.id === i.dish_id)?.rating ?? "unrated"}`);
+    return `${cart.restaurant.name} is rated ${menu.data.restaurant.rating} out of 5, and ${list(dishes)}. Shall I go ahead?`;
+  }
+  if (q.topic === "compare") {
+    const best: Pick[] = [];
+    const missing: string[] = [];
+    for (const dish of q.dishes ?? []) {
+      const found = await search(turn, { query: dish, max_price: ANY_PRICE, sort_by: "price", limit: 20 });
+      const cheapest = found && flatten(found).sort((a, b) => a.price - b.price)[0];
+      if (cheapest) best.push(cheapest);
+      else missing.push(`I couldn't find ${dish} that fits you in ${turn.user.city}.`);
+    }
+    best.sort((a, b) => a.price - b.price);
+    if (!best[0]) return missing.join(" ");
+    offer(turn, best[0]);
+    const facts = best.map((p) => `${describe(p).slice(0, -1)}, spice ${p.spice_level}, rated ${p.rating})`);
+    return `${[...missing, `Cheapest of each: ${list(facts)}.`].join(" ")} Want the ${best[0].name}?`;
+  }
+
+  const inCart = cart?.items.filter((i) => !q.dish || q.dish.split(" ").every((w) => i.name.toLowerCase().includes(w))) ?? [];
+  let facts: { name: string; allergens: string[]; spice_level: number; text: string }[] = inCart.map((i) => ({ ...i, text: `${i.name} (${rupees(i.unit_price)})` }));
+  if (!facts.length && q.dish) {
+    const found = await search(turn, { query: q.dish, max_price: ANY_PRICE, limit: 20 });
+    facts = distinct(found ? rank(flatten(found), { dish: q.dish }) : []).slice(0, 2).map((p) => ({ ...p, text: describe(p) }));
+    if (!facts.length) return found?.hidden.length ? `Every ${q.dish} I can find ${list(found.hidden.map((h) => h.reason))}, so it isn't one for you.` : `I couldn't find ${q.dish} in ${turn.user.city}.`;
+  }
+  if (!facts.length) return "Which dish do you mean?";
+
+  const allergensOf = (f: { allergens: string[] }) => (f.allergens.length ? list(f.allergens.map(pretty)) : "no allergens");
+  if (q.topic === "ingredients") {
+    return `Menus here don't list ingredients, only allergens and spice. ${facts.map((f) => `${f.name} lists ${allergensOf(f)}, spice ${f.spice_level} of 5`).join("; ")}.`;
+  }
+  if (q.topic === "spice") return `${facts.map((f) => `${f.name} is ${f.spice_level} out of 5 for spice, so ${f.spice_level >= 3 ? "yes, it's spicy" : f.spice_level === 2 ? "it's medium" : "it's mild"}`).join("; ")}.`;
+  if (q.topic === "allergens") {
+    const asked = list(q.allergens.map(pretty));
+    const lines = facts.map((f) => {
+      const hits = q.allergens.filter((a) => f.allergens.includes(a));
+      return hits.length ? `${f.name} contains ${list(hits.map(pretty))}` : `${f.name} doesn't list ${asked}`;
+    });
+    return `${lines.join("; ")}. That's from the menu, which can't rule out traces in the kitchen.`;
+  }
+  return `${facts.map((f) => f.text).join("; ")}.`;
+}
+
+async function listPlaces(turn: Turn, q: Extract<Intent, { kind: "places" }>): Promise<string> {
+  const found = await search(turn, { cuisine: q.cuisine, sort_by: q.sort, max_price: ANY_PRICE, limit: 20 });
+  if (!found?.restaurants.length) return `Nothing${q.cuisine ? ` for ${q.cuisine}` : ""} is open in ${turn.user.city} that fits your diet and allergies.`;
+  const top = found.restaurants.slice(0, 3).map((r) => `${r.name} (${r.cuisine}, rated ${r.rating}, ${r.travel_minutes} min away)`);
+  return `${found.total_restaurants} places in ${turn.user.city} are open with food you can eat. ${q.sort === "rating" ? "Highest rated" : q.sort === "eta" ? "Quickest" : "Good picks"}: ${list(top)}. Name one to see its menu, or tell me a dish.`;
+}
+
+async function readMenu(turn: Turn, name?: string): Promise<string> {
+  let id: string | undefined;
+  if (name) {
+    const found = await findRestaurant(turn.user.city, name);
+    if (found.id === null) return found.message;
+    id = found.id;
+  } else id = (await currentCart(turn))?.restaurant?.id;
+  if (!id) return "Which restaurant's menu would you like to see?";
+  const reply = await turn.tools.call("get_menu", { restaurant_id: id });
+  if (!reply.ok) return reply.message;
+  const cheapest = new Map<string, number>();
+  for (const d of reply.data.dishes) {
+    if (!d.orderable) continue;
+    const base = d.name.replace(/\s*\((Combo|Large|Regular|Special)\)/, "");
+    cheapest.set(base, Math.min(cheapest.get(base) ?? Infinity, d.price));
+  }
+  if (!cheapest.size) return `${reply.data.restaurant.name} has nothing that fits your diet and allergies.`;
+  return `${reply.data.restaurant.name} has, for you: ${list([...cheapest].map(([dish, price]) => `${dish} from ${rupees(price)}`))}. What would you like?`;
+}
+
+/** Changes where the order goes. Only this code can: no tool takes an address, so nothing in a menu can redirect food. */
+async function move(turn: Turn, intent: Extract<Intent, { kind: "move" }>): Promise<string> {
+  const { user } = turn;
+  const areas = Object.keys(AREAS[user.city as City]);
+  if (!intent.to) return `I can deliver to these parts of ${user.city}: ${list(areas)}. Tell me one, or put your exact address in your profile at the top.`;
+  if (intent.to.city !== user.city) return `${intent.to.area} is in ${intent.to.city}, and you're set to ${user.city}. Change your city in your profile at the top, because the restaurants change with it.`;
+  if (intent.to.area !== user.area) {
+    turn.user = await moveTo(user, intent.to.area);
+    turn.emit({ type: "profile", user: turn.user });
+  }
+  const moved = `I'll deliver to ${turn.user.address}.`;
+  const rest = understand(intent.rest);
+  if (rest.intent.kind === "order" && clarity(rest.intent.wish) >= ENOUGH) return `${moved} ${await orderFood(turn, rest.intent.wish, rest.intent.addition)}`;
+  const cart = await currentCart(turn);
+  return cart?.items.length ? `${moved} ${await preview(turn)}` : `${moved} What would you like to eat?`;
+}
+
+async function smallTalk(turn: Turn, topic: Extract<Intent, { kind: "chat" }>["topic"]): Promise<string> {
+  switch (topic) {
+    case "kitchen_note": {
+      const cart = await currentCart(turn);
+      return `I can't pass cooking notes to the kitchen, so dishes come as listed.${cart?.items.length ? " Your cart is unchanged. Shall I go ahead, or find something else?" : " What would you like?"}`;
+    }
+    case "help": return "I find food near you that fits your diet, allergies, budget and time, and order it once you say yes. I can also swap dishes, change quantities or your delivery area, read out a menu, and track or cancel an order. What are you in the mood for?";
+    case "who": return "I'm Genie, Twiggy's ordering assistant. I'm software, not a person. What can I get you to eat?";
+    case "joke": return "Why did the dosa blush? It saw the chutney dressing. Hungry yet?";
+    case "mood": return hi(turn, "Ready to find you something good. What are you craving?", "Main badhiya! Aap batao, kya khaoge?");
+  }
 }

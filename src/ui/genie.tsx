@@ -56,6 +56,19 @@ export function Genie({ user: initialUser }: { user: User }) {
     return () => clearInterval(timer);
   }, [busy, cart, refreshCart]);
 
+  // A refresh reopens the chat, and the last order if it is still on its way.
+  useEffect(() => {
+    api<{ id: string | null; messages: { role: "user" | "assistant"; content: string }[] }>("/api/conversation").then(({ id, messages }) => {
+      if (!id || !messages.length) return;
+      conversation.current = id;
+      setEntries((now) => (now.length ? now : messages.map((m) => (m.role === "user" ? { kind: "user", text: m.content } : { kind: "genie", text: m.content, tools: [] }))));
+    }, () => {});
+    api<{ orders: Order[] }>("/api/orders").then(({ orders }) => {
+      const last = orders[0];
+      if (last && last.status !== "DELIVERED" && last.status !== "CANCELLED") setOrder((now) => now ?? last);
+    }, () => {});
+  }, []);
+
   useEffect(() => { end.current?.scrollIntoView({ block: "end", behavior: "smooth" }); }, [entries]);
 
   // Live tracking: the server pushes each status change into the chat.
@@ -94,6 +107,7 @@ export function Genie({ user: initialUser }: { user: User }) {
           case "cart": setCart(e.cart); setPreview(null); break;
           case "preview": setPreview(e.preview); break;
           case "order": setOrder(e.order); setPreview(null); void refreshCart(); break;
+          case "profile": setUser(e.user); break;
           case "done": update((g) => ({ ...g, stats: e.stats })); break;
           case "error": update((g) => ({ ...g, text: e.message, failed: true })); break;
         }
@@ -111,6 +125,12 @@ export function Genie({ user: initialUser }: { user: User }) {
   const voiceRef = useRef(voice);
   voiceRef.current = voice;
 
+  function newChat() {
+    conversation.current = undefined;
+    setEntries([]);
+    setPreview(null);
+  }
+
   async function logOut() {
     await api("/api/auth/logout", { method: "POST" });
     window.location.assign("/");
@@ -126,6 +146,7 @@ export function Genie({ user: initialUser }: { user: User }) {
           <a href="/connect">Connect an AI app</a>
           <a href="/evals">Evals</a>
           <button type="button" onClick={() => setEditing(true)} className="who">{user.area}, {user.diet}{user.allergens.length ? `, no ${user.allergens.map(words).join(", ")}` : ""}</button>
+          {entries.length > 0 && <button type="button" onClick={newChat} disabled={busy}>New chat</button>}
           <button type="button" onClick={logOut}>Log out</button>
         </nav>
       </header>

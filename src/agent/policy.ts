@@ -2,6 +2,7 @@ import type { Wish } from "./understand";
 
 /**
  * Ask or act? Each thing the user told us adds points, and two points is enough to pick a dish well.
+ * A dish, cuisine, restaurant or spice level is worth 2. A price, time, meal or diet is worth 1.
  *
  *   "something nice"                      0  ask
  *   "order lunch"                         1  ask
@@ -14,7 +15,7 @@ import type { Wish } from "./understand";
 export const ENOUGH = 2;
 
 export function clarity(w: Wish): number {
-  const strong = [w.dish, w.cuisine, w.restaurant, w.light, w.minSpice, w.maxSpice].filter((v) => v !== undefined).length;
+  const strong = [w.dish, w.items, w.group, w.exclude, w.unsold, w.mixed, w.cuisine, w.restaurant, w.light, w.minSpice, w.maxSpice].filter((v) => v !== undefined).length;
   const weak = [w.meal, w.maxTotal, w.maxEta, w.cheap, w.quick, w.statedDiet, w.statedAllergens].filter((v) => v !== undefined).length;
   return strong * 2 + weak;
 }

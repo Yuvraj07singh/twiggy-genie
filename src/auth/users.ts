@@ -1,6 +1,7 @@
 import { AppError } from "@/http/errors";
 import { database } from "@/db/client";
 import type { Diet } from "@/commerce/guardrails";
+import { findArea, type City } from "@/commerce/places";
 import { checkPassword, hashPassword, newId, newSecret, sha256 } from "./crypto";
 import { locate, type ProfileInput } from "./profile";
 
@@ -54,7 +55,13 @@ export async function logIn(email: string, password: string): Promise<User> {
   const ok = await checkPassword(password, row?.password_hash ?? (await decoy));
   if (!row || !ok) throw new AppError("BAD_LOGIN", "That email and password don't match.", 401);
   const { password_hash: _, ...user } = row;
+  if (user.id === "usr_reviewer") return copyOf(user); // a published login: give every reviewer a private cart
   return user;
+}
+
+async function copyOf(user: User): Promise<User> {
+  const { city, area, address, diet, allergens, budget } = user;
+  return insertUser("demo", user.name, { city: city as City, area, address, diet, allergens, budget });
 }
 
 export async function updateProfile(userId: string, name: string, p: ProfileInput) {
@@ -68,6 +75,17 @@ export async function updateProfile(userId: string, name: string, p: ProfileInpu
   // The address and limits just changed, so anything previewed under the old ones is void.
   await db.query(`UPDATE carts SET version = version + 1 WHERE user_id = $1`, [userId]);
   return user!;
+}
+
+/** Moves the delivery point to another known area in the same city. */
+export async function moveTo(user: User, areaName: string): Promise<User> {
+  const db = await database();
+  const area = findArea(user.city as City, areaName);
+  const [moved] = await db.query<User>(
+    `UPDATE users SET area=$2, address=$3, lat=$4, lng=$5 WHERE id=$1 RETURNING ${COLUMNS}`,
+    [user.id, area.name, `${area.name}, ${user.city}`, area.lat, area.lng]);
+  await db.query(`UPDATE carts SET version = version + 1 WHERE user_id = $1`, [user.id]); // old previews show the old address
+  return moved!;
 }
 
 /** Returns the raw token once. Only its hash is kept. */

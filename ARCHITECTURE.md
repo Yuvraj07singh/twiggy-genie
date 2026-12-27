@@ -59,7 +59,7 @@ What it cannot prove is that an outside AI app really asked its user. We only co
 
 ## How Genie decides to ask or act
 
-`policy.ts` scores what the user told us. A dish, cuisine, restaurant or spice level is worth 2; a price, time, meal or diet is worth 1. At 2 or more Genie acts, otherwise it asks one question. After one question it always acts, using the answer plus the first message.
+`policy.ts` scores what the user told us. A dish, cuisine, restaurant or spice level is worth 2; a price, time, meal or diet is worth 1. At 2 or more Genie acts, otherwise it asks one question. After one question it acts, using the answer plus the first message. If a message scores 0 and has words Genie doesn't know, it says it didn't follow instead of guessing.
 
 The bar is low because acting is cheap: it only fills a cart that still needs a yes.
 
@@ -67,10 +67,10 @@ The bar is low because acting is cheap: it only fills a cart that still needs a 
 
 | Risk | What stops it |
 | --- | --- |
-| Allergen or diet conflict | `blockReason()` at search, add, preview and placement. A chat can add limits, never remove them (`tighten()`) |
+| Allergen or diet conflict | `blockReason()` at search, add, preview and placement. A chat can add limits to the profile, never remove them (`tighten()`). An allergy mentioned after the dish was added takes the dish out at once (`applyNewLimits()`) |
 | Allergen we don't track, such as mustard | Kept, matched against dish names, and shown as a warning. Never dropped silently |
 | Expensive mistake | A second confirmation above ₹2,000 or the user's budget. The flag alone doesn't work on the first call |
-| Instructions inside listings | `quarantine()` removes them before any text leaves the commerce layer. Even if one got through, no tool accepts an address, and ordering needs the id and a yes |
+| Instructions inside listings | `quarantine()` removes them before any text leaves the commerce layer. Even if one got through, no tool accepts an address (a user can move the delivery area in chat, but only code does it, from their own words), and ordering needs the id and a yes |
 | One user reaching another's data | Every query filters by the `user_id` behind the token |
 
 ## Data model
@@ -89,7 +89,7 @@ Passwords use scrypt with a random salt. Cookies are `HttpOnly`, `Secure` and `S
 
 **Order status is computed, not stored.** Serverless functions can't run a background worker, so `timelineOf()` works out the status from the time since placing. It survives restarts and can't drift. The cost: a restaurant can't change the status by hand. With real restaurants this becomes stored events and a queue.
 
-**Rules first, model second.** Yes, no, tracking, cancelling and quantity changes never go to a model: they are exact, instant and free in code. A model plans open requests when one is configured. If it fails, the rules take over, so the app doesn't depend on a third party's free tier.
+**Rules first, model second.** Yes, no, tracking, cancelling, address and quantity changes never go to a model: they are exact, instant and free in code. A model plans open requests when one is configured. If it fails, the rules take over, so the app doesn't depend on a third party's free tier.
 
 **Genie uses MCP, in-process.** The Toolbox is a real MCP client whose transport calls the route handler directly. It exercises the same auth and schemas as Claude Desktop without a network hop. The cost is some JSON overhead per call.
 

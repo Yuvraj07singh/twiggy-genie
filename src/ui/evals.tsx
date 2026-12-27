@@ -3,15 +3,22 @@ import { useState } from "react";
 import intents from "@data/intents.json";
 import type { GenieEvent } from "@/agent/types";
 import { EXTRA_CASES } from "@/evals/extra";
+import { REVIEW_FAILURES, runConversation, type Conversation } from "@/evals/conversations";
+import { HELD_OUT_TALKS } from "@/evals/heldout2";
+import { HELD_OUT_FINAL } from "@/evals/heldout3";
 import { HELD_OUT } from "@/evals/heldout";
-import { record, runCase, summarise, type Case, type CaseResult } from "@/evals/judge";
+import { record, runCase, summarise, type Case, type CaseResult, type Send } from "@/evals/judge";
 import { api, chatStream } from "./client";
 
-const SETS: { name: string; cases: Case[] }[] = [
+const SETS: { name: string; cases: (Case | Conversation)[] }[] = [
   { name: "40 given intents", cases: intents as Case[] },
   { name: "10 extra cases", cases: EXTRA_CASES },
   { name: "20 held-out", cases: HELD_OUT },
+  { name: "24 review failures", cases: REVIEW_FAILURES },
+  { name: "24 unseen, batch 1", cases: HELD_OUT_TALKS },
+  { name: "16 unseen, batch 2", cases: HELD_OUT_FINAL },
 ];
+const total = SETS.reduce((n, s) => n + s.cases.length, 0);
 const AT_ONCE = 3;
 
 /** Runs the evals from the browser against this very deployment: real tokens, real chat, real orders. */
@@ -31,7 +38,7 @@ export function Evals() {
       for (let c = queue.shift(); c; c = queue.shift()) {
         const { token } = await api<{ token: string }>("/api/eval/token", { body: c.profile });
         let conversation: string | undefined;
-        const result = await runCase(c, async (message) => {
+        const send: Send = async (message) => {
           const events: GenieEvent[] = [];
           try {
             for await (const e of chatStream(message, conversation, token)) {
@@ -44,7 +51,8 @@ export function Evals() {
           const turn = record(message, events);
           setModel((m) => turn.stats?.model ?? m);
           return turn;
-        }, world);
+        };
+        const result = "turns" in c ? await runConversation(c, send) : await runCase(c, send, world);
         setResults((all) => ({ ...all, [result.id]: result }));
       }
     };
@@ -57,10 +65,9 @@ export function Evals() {
   }
 
   const done = Object.keys(results).length;
-  const total = SETS.reduce((n, s) => n + s.cases.length, 0);
   return (
     <>
-      <p><button type="button" className="gold-button" disabled={running} onClick={runAll}>{running ? `Running ${done} of ${total}` : done ? "Run again" : "Run all 70 now"}</button></p>
+      <p><button type="button" className="gold-button" disabled={running} onClick={runAll}>{running ? `Running ${done} of ${total}` : done ? "Run again" : `Run all ${total} now`}</button></p>
       {error && <p role="alert">{error}</p>}
       {done > 0 && (
         <>

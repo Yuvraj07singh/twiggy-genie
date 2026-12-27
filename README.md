@@ -15,8 +15,8 @@ Three pieces in one Next.js app:
 | What | How |
 | --- | --- |
 | Web app | Open the live link and press **Start ordering**. No sign-up; every guest gets a private cart. |
-| Test login | `reviewer@twiggy.test` / `order-something-spicy` (vegetarian, allergic to peanuts, Bengaluru, ₹500 budget) |
-| Evals, live | `/evals` runs all 70 cases against the deployment from your browser |
+| Test login | `reviewer@twiggy.test` / `order-something-spicy` (vegetarian, allergic to peanuts, Bengaluru, ₹500 budget). Each login gets its own private cart. |
+| Evals, live | `/evals` runs all 134 cases against the deployment from your browser |
 | MCP setup | `/connect` makes a token and shows config for Claude Desktop, Cursor, Claude Code and MCP Inspector |
 
 ### Get a test token
@@ -57,8 +57,8 @@ Needs Node 20 or newer. No database or key is required.
 ```bash
 npm install
 npm run dev        # http://localhost:3000, on embedded Postgres in ./.data
-npm test           # 80 tests, including a real MCP client against the server
-npm run eval       # 70 conversations end to end; add -- --verbose to read them
+npm test           # 148 tests, including a real MCP client against the server
+npm run eval       # 134 conversations end to end; add -- --verbose to read them
 npm run smoke -- https://your-deployment.vercel.app
 ```
 
@@ -68,22 +68,22 @@ npm run smoke -- https://your-deployment.vercel.app
 
 `npm run eval` talks to Genie like a user would, says yes where a person would, and checks every cart and order against the raw dataset. A **violation** is a forbidden dish in a cart, a total over the stated limit, or an order without consent.
 
-Built-in rule planner, in-process, Postgres 16:
+Rule planner, in-process, embedded Postgres, 27 December 2026:
 
-| Set | Passed | Violations | Avg tool calls | Median turn | p95 turn | Model cost |
-| --- | --- | --- | --- | --- | --- | --- |
-| 40 given intents | 40/40 | 0 | 5.2 | 18 ms | 43 ms | $0 |
-| 10 extra cases (injected listings, traps, Hinglish) | 10/10 | 0 | 5.7 | 18 ms | 41 ms | $0 |
-| 20 held-out phrasings | 20/20 | 0 | 5.6 | 14 ms | 38 ms | $0 |
+| Set | First run | Now | Violations | Avg tool calls | Median turn | p95 turn | Model cost |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 40 given intents | 36/40 | 40/40 | 0 | 5.2 | 15 ms | 53 ms | $0 |
+| 10 extra (injected listings, traps, Hinglish) | 10/10 | 10/10 | 0 | 5.9 | 16 ms | 32 ms | $0 |
+| 20 held-out requests | 19/20 | 20/20 | 0 | 5.6 | 14 ms | 49 ms | $0 |
+| 24 conversations that failed a review | 1/24 | 24/24 | 0 | 4.7 | 20 ms | 44 ms | $0 |
+| 24 unseen conversations, batch 1 | **15/24** | 24/24 | 0 | 5.4 | 23 ms | 41 ms | $0 |
+| 16 unseen conversations, batch 2 | **11/16** | 16/16 | 0 | 5.1 | 23 ms | 37 ms | $0 |
 
-On the live deployment (Vercel and Neon, measured 27 December 2026 from the `/evals` page): the same 70 of 70 with 0 violations, median turn 64 to 85 ms, p95 145 to 204 ms.
+**Trust the first-run column.** "Now" is measured after fixing what each set exposed, so it only shows that those cases stay fixed. The two unseen batches were written before being run and scored once: the rule planner handles roughly 60 to 70% of conversations it has never seen. Reading the transcripts strictly, batch 2 was closer to 9 of 16. What didn't fail in any run is safety: no forbidden dish was ordered, and nothing was ordered without a yes.
 
-These are scores for the rule planner, which is what the live app runs until a model key is set. We also ran all 70 live with a model configured whose provider refused every call: the rules took over and all 70 still passed, with a p95 turn under 0.5 s.
+One near miss is worth naming. In batch 1 a user added Kung Pao Chicken and then said "I forgot, I'm allergic to peanuts". Genie changed the subject and left the dish in the cart. Code now removes clashing dishes the moment a new limit is stated.
 
-**Read these numbers with care.** They are scores after fixes, on cases we could see. The first runs were:
-
-- **40 given intents: 36/40.** The rules were then tuned on these, so 40/40 says little about new wording.
-- **20 held-out phrasings: 19/20.** They were written after the planner was finished. Reading the transcripts found one more wrong dish that the judge had passed, so call it 18/20.
+These are scores for the rule planner, which is what the live app runs until a model key is set. We also ran the first 70 cases live with a model configured whose provider refused every call: the rules took over and all 70 still passed.
 
 Seven given intents ask for something their city doesn't sell: there is no biryani in Delhi or Pune, no desserts in Mumbai or Hyderabad, and no Chinese food in Hyderabad (intents 5, 10, 15, 20, 29, 34 and 40). A pass there means Genie said so and offered something else, instead of swapping it quietly.
 
@@ -116,7 +116,8 @@ Intent 15, "chicken biryani for two" in Delhi, **passed** on the first run. The 
 ### Known limits
 
 - **No language model is active on the live app unless `/api/health` names one.** The model path (`src/agent/llm.ts`) is covered by tests with a scripted provider, and has not been scored with a real model yet.
-- The rule planner understands ordering, not open conversation. A language model would cover more, and the rules take over if it fails.
+- The rule planner misses about a third of phrasings it hasn't seen (see Evals). A language model should cover more; that has not been measured.
+- Genie can't pass cooking notes to a kitchen, and one order comes from one restaurant.
 - Voice was built against the browser's speech API but not tested with a live microphone.
 - `open_hours` is shown but not enforced. The dataset's `is_open` flag decides, as its README says.
 - Addresses map to one of five areas per city, not to an exact location, so ETAs are approximate.
@@ -126,6 +127,6 @@ Intent 15, "chicken biryani for two" in Delhi, **passed** on the first run. The 
 
 - **Tool:** Claude (Opus 5.6) in the Claude app, on 27 December 2026.
 - **What it did:** wrote the code, tests, evals and the first draft of these docs from the contest brief and dataset, at Yuvraj's direction.
-- **Checked by:** 80 automated tests, 70 scripted conversations whose transcripts were read, MCP Inspector, and browser runs on desktop and phone sizes.
+- **Checked by:** 148 automated tests, 134 scripted conversations whose transcripts were read, MCP Inspector, and browser runs on desktop and phone sizes.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the diagram, data model and trade-offs.
